@@ -1,6 +1,7 @@
 import {
   Bell,
   Check,
+  Copy,
   Download,
   Globe,
   Lock,
@@ -98,6 +99,9 @@ export function PrivacySettingsView({
   const [pinSuccess, setPinSuccess] = useState('');
 
   const [importMessage, setImportMessage] = useState<{ ok: boolean; text: string } | null>(null);
+  const [copyFeedback, setCopyFeedback] = useState(false);
+  const [showPasteBox, setShowPasteBox] = useState(false);
+  const [pasteDraft, setPasteDraft] = useState('');
   const [confirmReset, setConfirmReset] = useState(false);
   const [shareFeedback, setShareFeedback] = useState<string>('');
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -174,6 +178,32 @@ export function PrivacySettingsView({
     link.download = `somoud-backup-${new Date().toISOString().slice(0, 10)}.json`;
     link.click();
     URL.revokeObjectURL(url);
+  };
+
+  const handleCopyBackup = async () => {
+    try {
+      await navigator.clipboard.writeText(JSON.stringify(state));
+      setCopyFeedback(true);
+      window.setTimeout(() => setCopyFeedback(false), 2500);
+    } catch {
+      handleExport();
+    }
+  };
+
+  const handleImportPaste = () => {
+    const trimmed = pasteDraft.trim();
+    if (!trimmed) return;
+    const ok = onImportState(trimmed);
+    setImportMessage({
+      ok,
+      text: ok
+        ? 'تمت استعادة النسخة الاحتياطية بنجاح.'
+        : 'النص الذي أدخلته غير صالح أو غير مكتمل.',
+    });
+    if (ok) {
+      setPasteDraft('');
+      setShowPasteBox(false);
+    }
   };
 
   const handleImportFile = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -657,7 +687,7 @@ export function PrivacySettingsView({
                 النسخ الاحتياطي ونقل البيانات
               </h2>
               <p className="text-xs text-[#556442] dark:text-[#A2B193] leading-relaxed">
-                احتفظ بنسخة احتياطية من تقدمك أو انقلها لجهاز آخر بخصوصية كاملة.
+                يُحفظ تقدمك تلقائياً في ذاكرتين محليتين على جهازك (localStorage و IndexedDB). صدّر نسخة احتياطية قبل مسح بيانات المتصفح أو تغيير الجهاز.
               </p>
 
               <div className="flex flex-wrap gap-2.5 pt-1">
@@ -667,7 +697,20 @@ export function PrivacySettingsView({
                   className="inline-flex items-center gap-2 min-h-[42px] px-4 py-2 rounded-xl bg-[#F4F6E8] dark:bg-[#222F1C] border border-[#D5DEC0] dark:border-[#2C3B24] text-xs sm:text-sm font-medium text-[#1C2912] dark:text-[#F3F6E9] whitespace-nowrap cursor-pointer"
                 >
                   <Download className="w-4 h-4" aria-hidden="true" />
-                  <span>تصدير نسخة احتياطية (JSON)</span>
+                  <span>تصدير ملف (JSON)</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => void handleCopyBackup()}
+                  className="inline-flex items-center gap-2 min-h-[42px] px-4 py-2 rounded-xl bg-[#F4F6E8] dark:bg-[#222F1C] border border-[#D5DEC0] dark:border-[#2C3B24] text-xs sm:text-sm font-medium text-[#1C2912] dark:text-[#F3F6E9] whitespace-nowrap cursor-pointer"
+                >
+                  {copyFeedback ? (
+                    <Check className="w-4 h-4 text-[#2F6E1B] dark:text-[#65C449]" aria-hidden="true" />
+                  ) : (
+                    <Copy className="w-4 h-4" aria-hidden="true" />
+                  )}
+                  <span>{copyFeedback ? 'تم نسخ النسخة' : 'نسخ النص الاحتياطي'}</span>
                 </button>
 
                 <button
@@ -678,6 +721,15 @@ export function PrivacySettingsView({
                   <Upload className="w-4 h-4" aria-hidden="true" />
                   <span>استعادة من ملف</span>
                 </button>
+
+                <button
+                  type="button"
+                  onClick={() => setShowPasteBox((prev) => !prev)}
+                  className="inline-flex items-center gap-2 min-h-[42px] px-4 py-2 rounded-xl bg-[#F4F6E8] dark:bg-[#222F1C] border border-[#D5DEC0] dark:border-[#2C3B24] text-xs sm:text-sm font-medium text-[#1C2912] dark:text-[#F3F6E9] whitespace-nowrap cursor-pointer"
+                >
+                  <span>لصق نسخة احتياطية</span>
+                </button>
+
                 <input
                   ref={fileInputRef}
                   type="file"
@@ -686,6 +738,26 @@ export function PrivacySettingsView({
                   className="hidden"
                 />
               </div>
+
+              {showPasteBox && (
+                <div className="space-y-2 pt-2">
+                  <textarea
+                    rows={3}
+                    dir="ltr"
+                    value={pasteDraft}
+                    onChange={(e) => setPasteDraft(e.target.value)}
+                    placeholder='{"streakStartedAt": ...}'
+                    className="w-full p-3 rounded-xl bg-[#F4F6E8] dark:bg-[#11180E] border border-[#D5DEC0] dark:border-[#2C3B24] text-xs font-mono text-[#1C2912] dark:text-[#F3F6E9] focus:outline-2 focus:outline-[#C98F0A]"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleImportPaste}
+                    className="min-h-[38px] px-4 rounded-lg bg-[#2F6318] dark:bg-[#ECC93B] text-white dark:text-[#11180E] text-xs font-semibold cursor-pointer"
+                  >
+                    استعادة الآن
+                  </button>
+                </div>
+              )}
 
               {importMessage && (
                 <p

@@ -12,14 +12,7 @@ export default defineConfig(() => {
       tailwindcss(),
       VitePWA({
         registerType: 'autoUpdate',
-        includeAssets: [
-          'favicon.ico',
-          'apple-touch-icon.png',
-          'icon.svg',
-          'pwa-192x192.png',
-          'pwa-512x512.png',
-          'pwa-maskable-512x512.png',
-        ],
+        includeAssets: [],
         manifest: {
           id: '/',
           name: 'صمود — رفيق التعافي وبناء الانضباط',
@@ -56,8 +49,19 @@ export default defineConfig(() => {
           ],
         },
         workbox: {
-          globPatterns: ['**/*.{js,css,html,ico,png,jpg,svg,woff,woff2}'],
-          maximumFileSizeToCacheInBytes: 3 * 1024 * 1024,
+          cleanupOutdatedCaches: true,
+          clientsClaim: true,
+          skipWaiting: true,
+          navigateFallback: '/index.html',
+          navigateFallbackDenylist: [/^\/_vercel\//, /^\/api\//],
+          globPatterns: [
+            '**/*.{js,css,html,ico,png,svg,woff,woff2,webmanifest}',
+            'src/assets/images/*.jpg',
+            'assets/aistudio/86b54ca0988ea52f4dd76be506812c2e_c83167c9.jpg',
+            'assets/aistudio/9b9ca576e63c0a38ebe41757135ff80a_8c088635.jpg',
+          ],
+          globIgnores: ['**/node_modules/**/*', '**/assets/aistudio/Screenshot_*'],
+          maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
           runtimeCaching: [
             {
               urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
@@ -90,8 +94,7 @@ export default defineConfig(() => {
           ],
         },
         devOptions: {
-          enabled: true,
-          type: 'module',
+          enabled: false,
         },
       }),
       // Copies src/assets into dist/ so root-relative URLs like

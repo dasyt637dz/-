@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { DEFAULT_HABITS, DEFAULT_PERSONAL_REASONS } from '../data/recoveryContent';
 import { isRtlLanguage } from '../i18n/translations';
 import {
@@ -13,8 +13,16 @@ import {
   TimeOfDay,
   WeaknessId,
 } from '../types/recovery';
+import {
+  clearRecoveryStateFromIDB,
+  hasMeaningfulRecoveryData,
+  readRecoveryStateFromIDB,
+  requestPersistentStorage,
+  writeRecoveryStateToIDB,
+} from '../utils/persistentStorage';
 
 const STORAGE_KEY = 'safaa_recovery_v1';
+const BACKUP_STORAGE_KEY = 'safaa_recovery_backup_v1';
 
 export function getLocalDateKey(date: Date = new Date()): string {
   const year = date.getFullYear();
@@ -96,53 +104,135 @@ function createDefaultState(): RecoveryState {
   };
 }
 
-function loadStoredState(): RecoveryState {
+function normalizeRecoveryState(parsed: Partial<RecoveryState>): RecoveryState {
+  const defaults = createDefaultState();
+  return {
+    ...defaults,
+    ...parsed,
+    onboarding:
+      parsed.onboarding && typeof parsed.onboarding === 'object'
+        ? { ...DEFAULT_ONBOARDING, ...parsed.onboarding }
+        : DEFAULT_ONBOARDING,
+    appliedSolutionDates: Array.isArray(parsed.appliedSolutionDates)
+      ? parsed.appliedSolutionDates
+      : [],
+    personalReasons: Array.isArray(parsed.personalReasons)
+      ? parsed.personalReasons
+      : defaults.personalReasons,
+    journal: Array.isArray(parsed.journal) ? parsed.journal : [],
+    checkIns: parsed.checkIns && typeof parsed.checkIns === 'object' ? parsed.checkIns : {},
+    habits:
+      Array.isArray(parsed.habits) && parsed.habits.length > 0 ? parsed.habits : defaults.habits,
+    completedSafeguards: Array.isArray(parsed.completedSafeguards)
+      ? parsed.completedSafeguards
+      : [],
+    previousStreaksDays: Array.isArray(parsed.previousStreaksDays)
+      ? parsed.previousStreaksDays
+      : [],
+    notifications:
+      parsed.notifications && typeof parsed.notifications === 'object'
+        ? { ...DEFAULT_NOTIFICATIONS, ...parsed.notifications }
+        : DEFAULT_NOTIFICATIONS,
+  };
+}
+
+function tryReadLocalKey(key: string): Partial<RecoveryState> | null {
   try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return createDefaultState();
+    const raw = localStorage.getItem(key);
+    if (!raw) return null;
     const parsed = JSON.parse(raw) as Partial<RecoveryState>;
-    const defaults = createDefaultState();
-    return {
-      ...defaults,
-      ...parsed,
-      onboarding:
-        parsed.onboarding && typeof parsed.onboarding === 'object'
-          ? { ...DEFAULT_ONBOARDING, ...parsed.onboarding }
-          : DEFAULT_ONBOARDING,
-      appliedSolutionDates: Array.isArray(parsed.appliedSolutionDates)
-        ? parsed.appliedSolutionDates
-        : [],
-      personalReasons: Array.isArray(parsed.personalReasons)
-        ? parsed.personalReasons
-        : defaults.personalReasons,
-      journal: Array.isArray(parsed.journal) ? parsed.journal : [],
-      checkIns: parsed.checkIns && typeof parsed.checkIns === 'object' ? parsed.checkIns : {},
-      habits:
-        Array.isArray(parsed.habits) && parsed.habits.length > 0 ? parsed.habits : defaults.habits,
-      completedSafeguards: Array.isArray(parsed.completedSafeguards)
-        ? parsed.completedSafeguards
-        : [],
-      previousStreaksDays: Array.isArray(parsed.previousStreaksDays)
-        ? parsed.previousStreaksDays
-        : [],
-      notifications:
-        parsed.notifications && typeof parsed.notifications === 'object'
-          ? { ...DEFAULT_NOTIFICATIONS, ...parsed.notifications }
-          : DEFAULT_NOTIFICATIONS,
-    };
+    if (!parsed || typeof parsed !== 'object') return null;
+    return parsed;
   } catch {
-    return createDefaultState();
+    return null;
   }
 }
 
+function loadStoredState(): { state: RecoveryState; hadLocalData: boolean } {
+  const primary = tryReadLocalKey(STORAGE_KEY);
+  if (primary && hasMeaningfulRecoveryData(primary)) {
+    return { state: normalizeRecoveryState(primary), hadLocalData: true };
+  }
+
+  const backup = tryReadLocalKey(BACKUP_STORAGE_KEY);
+  if (backup && hasMeaningfulRecoveryData(backup)) {
+    const restored = normalizeRecoveryState(backup);
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(restored));
+    } catch {
+      // Ignore quota errors
+    }
+    return { state: restored, hadLocalData: true };
+  }
+
+  if (primary) {
+    return { state: normalizeRecoveryState(primary), hadLocalData: false };
+  }
+
+  return { state: createDefaultState(), hadLocalData: false };
+}
+
 export function useRecoveryStore() {
-  const [state, setState] = useState<RecoveryState>(loadStoredState);
+  const initialLoadRef = useRef<{ state: RecoveryState; hadLocalData: boolean } | null>(null);
+  if (!initialLoadRef.current) {
+    initialLoadRef.current = loadStoredState();
+  }
+
+  const [state, setState] = useState<RecoveryState>(() => initialLoadRef.current!.state);
+  const [recoveredFromBackup, setRecoveredFromBackup] = useState(false);
+  const idbHydratedRef = useRef(false);
+
+  // Request persistent storage and attempt automatic recovery from IndexedDB if localStorage was wiped
+  useEffect(() => {
+    let active = true;
+
+    void requestPersistentStorage();
+
+    void (async () => {
+      const idbData = await readRecoveryStateFromIDB();
+      if (!active) return;
+
+      if (!initialLoadRef.current?.hadLocalData && idbData && hasMeaningfulRecoveryData(idbData)) {
+        const restored = normalizeRecoveryState(idbData);
+        setState(restored);
+        setRecoveredFromBackup(true);
+        try {
+          const serialized = JSON.stringify(restored);
+          localStorage.setItem(STORAGE_KEY, serialized);
+          localStorage.setItem(BACKUP_STORAGE_KEY, serialized);
+        } catch {
+          // Ignore quota errors
+        }
+      }
+
+      idbHydratedRef.current = true;
+    })();
+
+    return () => {
+      active = false;
+    };
+  }, []);
 
   useEffect(() => {
+    const serialized = JSON.stringify(state);
+    const meaningful = hasMeaningfulRecoveryData(state);
+
+    // Avoid overwriting existing backup/IDB with empty defaults before IDB recovery check completes
+    if (!idbHydratedRef.current && !meaningful) {
+      return;
+    }
+
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+      localStorage.setItem(STORAGE_KEY, serialized);
+      if (meaningful) {
+        localStorage.setItem(BACKUP_STORAGE_KEY, serialized);
+      }
     } catch {
       // Ignore storage quota errors gracefully
+    }
+
+    if (idbHydratedRef.current && meaningful) {
+      void writeRecoveryStateToIDB(state);
     }
   }, [state]);
 
@@ -499,37 +589,16 @@ export function useRecoveryStore() {
       if (!parsed || typeof parsed.streakStartedAt !== 'string') {
         return false;
       }
-      const defaults = createDefaultState();
-      setState({
-        ...defaults,
-        ...parsed,
-        onboarding:
-          parsed.onboarding && typeof parsed.onboarding === 'object'
-            ? { ...DEFAULT_ONBOARDING, ...parsed.onboarding }
-            : defaults.onboarding,
-        appliedSolutionDates: Array.isArray(parsed.appliedSolutionDates)
-          ? parsed.appliedSolutionDates
-          : [],
-        personalReasons: Array.isArray(parsed.personalReasons)
-          ? parsed.personalReasons
-          : defaults.personalReasons,
-        journal: Array.isArray(parsed.journal) ? parsed.journal : [],
-        checkIns: parsed.checkIns && typeof parsed.checkIns === 'object' ? parsed.checkIns : {},
-        habits:
-          Array.isArray(parsed.habits) && parsed.habits.length > 0
-            ? parsed.habits
-            : defaults.habits,
-        completedSafeguards: Array.isArray(parsed.completedSafeguards)
-          ? parsed.completedSafeguards
-          : [],
-        previousStreaksDays: Array.isArray(parsed.previousStreaksDays)
-          ? parsed.previousStreaksDays
-          : [],
-        notifications:
-          parsed.notifications && typeof parsed.notifications === 'object'
-            ? { ...DEFAULT_NOTIFICATIONS, ...parsed.notifications }
-            : DEFAULT_NOTIFICATIONS,
-      });
+      const next = normalizeRecoveryState(parsed);
+      setState(next);
+      try {
+        const serialized = JSON.stringify(next);
+        localStorage.setItem(STORAGE_KEY, serialized);
+        localStorage.setItem(BACKUP_STORAGE_KEY, serialized);
+      } catch {
+        // Ignore quota errors
+      }
+      void writeRecoveryStateToIDB(next);
       return true;
     } catch {
       return false;
@@ -538,6 +607,13 @@ export function useRecoveryStore() {
 
   const clearAllData = useCallback(() => {
     const fresh = createDefaultState();
+    try {
+      localStorage.removeItem(STORAGE_KEY);
+      localStorage.removeItem(BACKUP_STORAGE_KEY);
+    } catch {
+      // Ignore storage errors
+    }
+    void clearRecoveryStateFromIDB();
     setState(fresh);
   }, []);
 
@@ -556,6 +632,7 @@ export function useRecoveryStore() {
 
   return {
     state,
+    recoveredFromBackup,
     toggleTheme,
     setTheme,
     setLanguage,

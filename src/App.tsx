@@ -1,6 +1,6 @@
 import { Analytics } from '@vercel/analytics/react';
 import { Bell, Lock, Moon, Sun, X } from 'lucide-react';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { AchievementAlert, AchievementBanner } from './components/AchievementBanner';
 import { DashboardView } from './components/DashboardView';
 import { HabitsShieldView } from './components/HabitsShieldView';
@@ -33,6 +33,7 @@ function inferCurrentTimeOfDay(): TimeOfDay {
 export default function App() {
   const {
     state,
+    recoveredFromBackup,
     toggleTheme,
     setTheme,
     setLanguage,
@@ -58,8 +59,16 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<NavTab>('dashboard');
   const [showSplash, setShowSplash] = useState(true);
   const [isLocked, setIsLocked] = useState<boolean>(() => Boolean(state.pinCode));
+  const didApplyBackupLockRef = useRef(false);
   const [bgImgFailed, setBgImgFailed] = useState(false);
   const [achievementAlert, setAchievementAlert] = useState<AchievementAlert | null>(null);
+
+  useEffect(() => {
+    if (recoveredFromBackup && state.pinCode && !didApplyBackupLockRef.current) {
+      didApplyBackupLockRef.current = true;
+      setIsLocked(true);
+    }
+  }, [recoveredFromBackup, state.pinCode]);
 
   const t = getTranslations(state.language);
 
